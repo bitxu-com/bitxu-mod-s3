@@ -1,0 +1,22 @@
+appVersion: "1.0.0"
+image:
+  repository: ghcr.io/bitxu-com/bitxu-mod-s3
+  tag: "1.0.0"
+service:
+  name: bitxu-s3
+  port: 9000
+storage:
+  enabled: true
+  storageClass: bitxu-pool
+  size: 20Gi
+  mountPath: /data
+ingress:
+  enabled: true
+  host: s3.bitxu.home
+  tls: true
+onboarding:
+  enabled: false
+  host: setup-s3.bitxu.home
+  port: 8081
+  webhookUrl: "http://bitxu-ctl.bitxu-system.svc.cluster.local:8080/api/modules/s3/onboarding/complete"
+  token: ""

@@ -1,0 +1,46 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bitxu-s3
+  labels:
+    app.kubernetes.io/name: s3
+    app.kubernetes.io/version: {{ .Values.appVersion | quote }}
+    bitxu.com/layer: module
+    bitxu.com/module: s3
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: bitxu-s3
+  template:
+    metadata:
+      labels:
+        app: bitxu-s3
+        bitxu.com/layer: module
+        bitxu.com/module: s3
+    spec:
+      containers:
+        - name: bitxu-s3
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          env:
+            - name: BITXU_MODE
+              value: "server"
+            - name: PORT
+              value: {{ .Values.service.port | quote }}
+            - name: BITXU_DATA_DIR
+              value: {{ .Values.storage.mountPath | quote }}
+          ports:
+            - containerPort: {{ .Values.service.port }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ .Values.service.port }}
+          {{- if .Values.storage.enabled }}
+          volumeMounts:
+            - name: objects
+              mountPath: {{ .Values.storage.mountPath | quote }}
+      volumes:
+        - name: objects
+          persistentVolumeClaim:
+            claimName: data
+          {{- end }}

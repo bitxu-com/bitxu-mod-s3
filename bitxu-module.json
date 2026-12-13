@@ -1,0 +1,83 @@
+{
+  "schema_version": "1.2",
+  "id": "s3",
+  "name": "Bitxu S3 Vault (Rack)",
+  "description": "Magatzem d'objectes compatible amb S3 plugable al rack Bitxu amb interfície web de navegació per a backups i fitxers.",
+  "version": "1.0.0",
+  "vendor": "Bitxu Labs",
+  "namespace": "mod-s3",
+  "github_repo": "bitxu-com/bitxu-mod-s3",
+  "repo_url": "https://raw.githubusercontent.com/bitxu-com/bitxu-mod-s3/main",
+  "changelog_url": "https://raw.githubusercontent.com/bitxu-com/bitxu-mod-s3/main/CHANGELOG.md",
+  "hardware_requirements": {
+    "min_cpu_cores": 0.5,
+    "min_ram_mb": 256,
+    "min_disk_gb": 20.0,
+    "supported_arches": ["arm64", "amd64"],
+    "placement": "cluster_pool"
+  },
+  "chart": {
+    "reference": "ghcr.io/bitxu-com/bitxu-mod-s3:1.0.0",
+    "sha256": "5555555555555555555555555555555555555555555555555555555555555555"
+  },
+  "pods": [
+    {
+      "name": "bitxu-s3",
+      "role": "server",
+      "image": "ghcr.io/bitxu-com/bitxu-mod-s3:1.0.0",
+      "repo_url": "https://github.com/bitxu-com/bitxu-mod-s3",
+      "update_channel": "stable"
+    }
+  ],
+  "marketplace": {
+    "summary": "Node S3 sobirà plugable al rack Bitxu amb navegador web de buckets i directoris per desar còpies de seguretat.",
+    "icon": "database",
+    "tags": ["s3", "backup", "rack", "storage", "object-storage"],
+    "homepage_url": "https://bitxu.com",
+    "source_repo": "https://github.com/bitxu-com/bitxu-mod-s3",
+    "verified": true
+  },
+  "dns_routes": [
+    {
+      "subdomain": "s3",
+      "service_name": "bitxu-s3",
+      "port": 9000,
+      "tls": true
+    }
+  ],
+  "setup_wizard": {
+    "enabled": true,
+    "path": "/setup",
+    "ready_probe": "/healthz",
+    "completion_endpoint": "/api/modules/s3/onboarding/complete",
+    "ephemeral_pod": true,
+    "image": "ghcr.io/bitxu-com/bitxu-mod-s3:1.0.0",
+    "subdomain": "setup-s3",
+    "port": 8081,
+    "webhook_callback": "/api/modules/s3/onboarding/complete"
+  },
+  "identity": {
+    "needs_sso": false
+  },
+  "storage": {
+    "volumes": [
+      {
+        "name": "objects",
+        "storage_class": "bitxu-pool",
+        "size_gb": 20.0,
+        "mount_path": "/data",
+        "filesystem_name": "s3-objects",
+        "backupable": false
+      }
+    ]
+  },
+  "backup": {
+    "filesystem_name": "s3-objects",
+    "paths": ["/data"],
+    "supports_online_snapshot": true,
+    "default_enabled": false
+  },
+  "provides_mcp": false,
+  "category": "files",
+  "replaces": ["AWS S3 (per a còpies locals en rack)"]
+}

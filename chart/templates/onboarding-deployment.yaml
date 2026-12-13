@@ -1,0 +1,53 @@
+{{- if .Values.onboarding.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: s3-onboarding
+  labels:
+    app.kubernetes.io/name: s3-onboarding
+    bitxu.com/layer: module
+    bitxu.com/module: s3
+    bitxu.com/role: onboarding
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: s3-onboarding
+  template:
+    metadata:
+      labels:
+        app: s3-onboarding
+        bitxu.com/layer: module
+        bitxu.com/module: s3
+        bitxu.com/role: onboarding
+    spec:
+      containers:
+        - name: onboarding
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          env:
+            - name: BITXU_MODE
+              value: "onboarding"
+            - name: PORT
+              value: {{ .Values.onboarding.port | quote }}
+            - name: BITXU_DATA_DIR
+              value: {{ .Values.storage.mountPath | quote }}
+            - name: BITXU_ONBOARDING_WEBHOOK
+              value: {{ .Values.onboarding.webhookUrl | quote }}
+            - name: BITXU_ONBOARDING_TOKEN
+              value: {{ .Values.onboarding.token | quote }}
+          ports:
+            - containerPort: {{ .Values.onboarding.port }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ .Values.onboarding.port }}
+          {{- if .Values.storage.enabled }}
+          volumeMounts:
+            - name: objects
+              mountPath: {{ .Values.storage.mountPath | quote }}
+      volumes:
+        - name: objects
+          persistentVolumeClaim:
+            claimName: data
+          {{- end }}
+{{- end }}

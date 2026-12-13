@@ -1,0 +1,10 @@
+{
+  "module_id": "s3",
+  "latest": "1.0.0",
+  "changelog": "CHANGELOG.md",
+  "versions": {
+    "1.0.0": {
+      "manifest": "v1.0.0/bitxu-module.json"
+    }
+  }
+}
