@@ -1,9 +1,9 @@
 {
   "schema_version": "1.2",
   "id": "s3",
-  "name": "Bitxu S3 Vault (Rack)",
-  "description": "Magatzem d'objectes compatible amb S3 plugable al rack Bitxu amb interfície web de navegació per a backups i fitxers.",
-  "version": "1.0.0",
+  "name": "Bitxu S3 Vault (Rack + Discs USB)",
+  "description": "Magatzem S3 plugable al rack Bitxu i controlador de discs durs USB/SATA/NVMe per publicar emmagatzematge al clúster i al registre de backups.",
+  "version": "1.1.0",
   "vendor": "Bitxu Labs",
   "namespace": "mod-s3",
   "github_repo": "bitxu-com/bitxu-mod-s3",
@@ -17,22 +17,22 @@
     "placement": "cluster_pool"
   },
   "chart": {
-    "reference": "ghcr.io/bitxu-com/bitxu-mod-s3:1.0.0",
-    "sha256": "5555555555555555555555555555555555555555555555555555555555555555"
+    "reference": "ghcr.io/bitxu-com/bitxu-mod-s3:1.1.0",
+    "sha256": "6666666666666666666666666666666666666666666666666666666666666666"
   },
   "pods": [
     {
       "name": "bitxu-s3",
       "role": "server",
-      "image": "ghcr.io/bitxu-com/bitxu-mod-s3:1.0.0",
+      "image": "ghcr.io/bitxu-com/bitxu-mod-s3:1.1.0",
       "repo_url": "https://github.com/bitxu-com/bitxu-mod-s3",
       "update_channel": "stable"
     }
   ],
   "marketplace": {
-    "summary": "Node S3 sobirà plugable al rack Bitxu amb navegador web de buckets i directoris per desar còpies de seguretat.",
+    "summary": "Controlador de discs USB/SATA/NVMe i node S3 sobirà plugable al rack amb navegador web i publicació automàtica al clúster.",
     "icon": "database",
-    "tags": ["s3", "backup", "rack", "storage", "object-storage"],
+    "tags": ["s3", "usb-disks", "storage-controller", "backup", "rack", "storage"],
     "homepage_url": "https://bitxu.com",
     "source_repo": "https://github.com/bitxu-com/bitxu-mod-s3",
     "verified": true
@@ -51,7 +51,7 @@
     "ready_probe": "/healthz",
     "completion_endpoint": "/api/modules/s3/onboarding/complete",
     "ephemeral_pod": true,
-    "image": "ghcr.io/bitxu-com/bitxu-mod-s3:1.0.0",
+    "image": "ghcr.io/bitxu-com/bitxu-mod-s3:1.1.0",
     "subdomain": "setup-s3",
     "port": 8081,
     "webhook_callback": "/api/modules/s3/onboarding/complete"
@@ -79,5 +79,5 @@
   },
   "provides_mcp": false,
   "category": "files",
-  "replaces": ["AWS S3 (per a còpies locals en rack)"]
+  "replaces": ["AWS S3", "NAS / controlador de discs externs"]
 }

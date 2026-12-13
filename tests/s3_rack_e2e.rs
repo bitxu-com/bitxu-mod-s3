@@ -1,4 +1,10 @@
-use axum::{http::HeaderMap, routing::post, Json, Router};
+use axum::{
+    extract::Path as AxumPath,
+    http::HeaderMap,
+    routing::{delete as axum_delete, post},
+    Json, Router,
+};
+use serde_json::json;
 use bitxu_mod_s3::{build_onboarding_router, build_server_router, S3RackState};
 use reqwest::StatusCode;
 use serde_json::Value;
@@ -162,6 +168,105 @@ async fn s3_rack_buckets_objects_prefix_navigation_ui_and_ephemeral_onboarding()
         .await
         .unwrap();
     assert_eq!(del.status(), StatusCode::NO_CONTENT);
+
+    // 3. USB Hard Drive Controller: attach virtual 4TB USB disk -> publish -> auto-register on bitxu-ctl -> S3 write lands directly on disk -> safe unmount
+    let ctl_events: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let ev_reg = ctl_events.clone();
+    let ev_del = ctl_events.clone();
+    let ctl_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ctl_addr = ctl_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let app = Router::new()
+            .route(
+                "/api/backups/systems",
+                post(move |Json(b): Json<Value>| {
+                    ev_reg.lock().unwrap().push(json!({ "op": "register", "body": b }));
+                    async { (StatusCode::CREATED, Json(json!({ "ok": true }))) }
+                }),
+            )
+            .route(
+                "/api/backups/systems/{id}",
+                axum_delete(move |AxumPath(id): AxumPath<String>| {
+                    ev_del.lock().unwrap().push(json!({ "op": "delete", "id": id }));
+                    async { (StatusCode::OK, Json(json!({ "deleted": true }))) }
+                }),
+            );
+        axum::serve(ctl_listener, app).await.unwrap();
+    });
+
+    let attach_resp = client
+        .post(format!("{base}/api/disks/virtual"))
+        .header("X-Bitxu-Access-Key", "rack-ak")
+        .header("X-Bitxu-Secret-Key", "rack-sk-secret")
+        .json(&json!({
+            "id": "usb-fotos-4tb",
+            "model": "Samsung T7 Shield",
+            "transport": "usb",
+            "size_gb": 4000,
+            "label": "Casa-4TB"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(attach_resp.status(), StatusCode::CREATED);
+
+    let pub_resp: Value = client
+        .post(format!("{base}/api/disks/usb-fotos-4tb/publish"))
+        .header("X-Bitxu-Access-Key", "rack-ak")
+        .header("X-Bitxu-Secret-Key", "rack-sk-secret")
+        .json(&json!({
+            "bucket_name": "disk-usb-fotos",
+            "share_in_cluster": true,
+            "register_backup_system": true,
+            "controller_url": format!("http://{ctl_addr}"),
+            "public_s3_url": base
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(pub_resp["disk"]["published_to_cluster"], json!(true));
+    assert_eq!(pub_resp["disk"]["backup_system_id"], json!("rack-s3-usb-fotos-4tb"));
+    assert!(pub_resp["disk"]["k8s_storage_manifest"]
+        .as_str()
+        .unwrap()
+        .contains("StorageClass"));
+
+    // S3 write goes straight into mounted disk directory!
+    let put_usb = client
+        .put(format!("{base}/disk-usb-fotos/immich/immich-photos/snap-usb.bitxubak"))
+        .header("X-Bitxu-Access-Key", "rack-ak")
+        .header("X-Bitxu-Secret-Key", "rack-sk-secret")
+        .body("usb-encrypted-snapshot")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put_usb.status(), StatusCode::OK);
+    let disk_file = tmp.join("disks/usb-fotos-4tb/immich/immich-photos/snap-usb.bitxubak");
+    assert_eq!(fs::read_to_string(&disk_file).unwrap(), "usb-encrypted-snapshot");
+
+    // Unmount unregisters from bitxu-ctl
+    let umount = client
+        .post(format!("{base}/api/disks/usb-fotos-4tb/unmount"))
+        .header("X-Bitxu-Access-Key", "rack-ak")
+        .header("X-Bitxu-Secret-Key", "rack-sk-secret")
+        .json(&json!({ "controller_url": format!("http://{ctl_addr}") }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(umount.status(), StatusCode::OK);
+
+    {
+        let evs = ctl_events.lock().unwrap();
+        assert_eq!(evs.len(), 2);
+        assert_eq!(evs[0]["op"], json!("register"));
+        assert_eq!(evs[0]["body"]["scope"], json!("local"));
+        assert_eq!(evs[0]["body"]["disk_meta"]["transport"], json!("usb"));
+        assert_eq!(evs[1]["op"], json!("delete"));
+        assert_eq!(evs[1]["id"], json!("rack-s3-usb-fotos-4tb"));
+    }
 
     let _ = fs::remove_dir_all(&tmp);
 }

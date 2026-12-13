@@ -1,6 +1,6 @@
 apiVersion: v2
 name: s3
-description: Bitxu S3 Vault (Rack) - magatzem S3 plugable amb navegador web de fitxers.
+description: Bitxu S3 Vault (Rack) - controlador de discs USB/SATA/NVMe i magatzem S3 plugable amb navegador web.
 type: application
-version: 1.0.0
-appVersion: "1.0.0"
+version: 1.1.0
+appVersion: "1.1.0"

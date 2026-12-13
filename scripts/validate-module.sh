@@ -13,8 +13,10 @@ assert manifest["namespace"] == f"mod-{manifest['id']}", "namespace ha de ser mo
 assert manifest["github_repo"].endswith(f"/bitxu-mod-{manifest['id']}"), "github_repo invàlid"
 assert manifest["storage"]["volumes"][0]["filesystem_name"] == "s3-objects"
 assert manifest["backup"]["filesystem_name"] == "s3-objects"
+assert manifest["version"] == "1.1.0", "versió ha de ser 1.1.0"
 assert manifest["version"] in index["versions"], "versió absent a index.json"
 assert (root / index["versions"][manifest["version"]]["manifest"]).is_file(), "falta manifest v<versió>"
+assert (root / "v1.0.0/bitxu-module.json").is_file(), "falta v1.0.0"
 print("✓ bitxu-module.json i index.json vàlids")
 PY
 (cd "$ROOT_DIR" && RUSTFLAGS="-D warnings" cargo test)

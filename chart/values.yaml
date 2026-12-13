@@ -1,7 +1,7 @@
-appVersion: "1.0.0"
+appVersion: "1.1.0"
 image:
   repository: ghcr.io/bitxu-com/bitxu-mod-s3
-  tag: "1.0.0"
+  tag: "1.1.0"
 service:
   name: bitxu-s3
   port: 9000
@@ -10,6 +10,12 @@ storage:
   storageClass: bitxu-pool
   size: 20Gi
   mountPath: /data
+disks:
+  hostPassThrough: false
+  mountRoot: /mnt/bitxu-disks
+controller:
+  url: "http://bitxu-ctl.bitxu-system.svc.cluster.local:8080"
+publicUrl: "https://s3.bitxu.home"
 ingress:
   enabled: true
   host: s3.bitxu.home

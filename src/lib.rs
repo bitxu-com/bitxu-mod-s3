@@ -1,3 +1,4 @@
+pub mod disks;
 pub mod ui;
 
 use axum::{
@@ -5,10 +6,11 @@ use axum::{
     extract::{Path, Query, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{Html, IntoResponse, Redirect, Response},
-    routing::{get, put},
+    routing::{get, post, put},
     Form, Json, Router,
 };
 use chrono::{DateTime, Utc};
+use disks::{AttachVirtualDiskRequest, DiskController, PublishDiskRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -45,6 +47,8 @@ pub struct S3RackState {
     pub onboarding_webhook: Option<String>,
     pub onboarding_token: Option<String>,
     pub config: Arc<RwLock<S3ModuleConfig>>,
+    pub disks: DiskController,
+    pub bucket_mounts: Arc<RwLock<BTreeMap<String, PathBuf>>>,
     http: reqwest::Client,
 }
 
@@ -55,6 +59,24 @@ impl S3RackState {
         secret_key: Option<String>,
         onboarding_webhook: Option<String>,
         onboarding_token: Option<String>,
+    ) -> Result<Self, String> {
+        Self::load_or_init_with_options(
+            data_dir,
+            access_key,
+            secret_key,
+            onboarding_webhook,
+            onboarding_token,
+            false,
+        )
+    }
+
+    pub fn load_or_init_with_options(
+        data_dir: PathBuf,
+        access_key: Option<String>,
+        secret_key: Option<String>,
+        onboarding_webhook: Option<String>,
+        onboarding_token: Option<String>,
+        host_mount_enabled: bool,
     ) -> Result<Self, String> {
         fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
         let cfg_path = data_dir.join(".s3-config.json");
@@ -75,18 +97,37 @@ impl S3RackState {
         if cfg.configured_at.is_some() {
             let _ = fs::create_dir_all(buckets_dir.join(&cfg.default_bucket));
         }
+        let disks = DiskController::load_or_init(data_dir.clone(), host_mount_enabled)?;
 
         Ok(Self {
             data_dir,
             onboarding_webhook: onboarding_webhook.filter(|s| !s.trim().is_empty()),
             onboarding_token: onboarding_token.filter(|s| !s.trim().is_empty()),
             config: Arc::new(RwLock::new(cfg)),
+            disks,
+            bucket_mounts: Arc::new(RwLock::new(BTreeMap::new())),
             http: reqwest::Client::new(),
         })
     }
 
+    pub async fn sync_bucket_mounts_from_disks(&self) {
+        let active = self.disks.active_bucket_mounts().await;
+        *self.bucket_mounts.write().await = active;
+    }
+
     fn buckets_root(&self) -> PathBuf {
         self.data_dir.join("buckets")
+    }
+
+    async fn resolve_bucket_dir(&self, bucket: &str) -> PathBuf {
+        if let Some(p) = self.bucket_mounts.read().await.get(bucket).cloned() {
+            return p;
+        }
+        if let Some(p) = self.disks.active_bucket_mounts().await.get(bucket).cloned() {
+            self.bucket_mounts.write().await.insert(bucket.to_string(), p.clone());
+            return p;
+        }
+        self.buckets_root().join(bucket)
     }
 }
 
@@ -97,6 +138,12 @@ pub fn build_server_router(state: S3RackState) -> Router {
         .route("/ui", get(|| async { Html(ui::render_s3_browser_html()) }))
         .route("/ui/api/buckets", get(handle_ui_list_buckets))
         .route("/ui/api/objects/{bucket}", get(handle_s3_list_objects_json))
+        .route("/api/disks", get(handle_list_disks))
+        .route("/api/disks/scan", post(handle_scan_disks))
+        .route("/api/disks/virtual", post(handle_attach_virtual_disk))
+        .route("/api/disks/{id}/mount", post(handle_mount_disk))
+        .route("/api/disks/{id}/publish", post(handle_publish_disk))
+        .route("/api/disks/{id}/unmount", post(handle_unmount_disk))
         .route(
             "/{bucket}",
             put(handle_create_bucket)
@@ -238,6 +285,8 @@ struct BucketSummary {
     name: String,
     object_count: usize,
     total_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    disk_mount: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -282,17 +331,23 @@ fn collect_objects_recursive(dir: &std::path::Path, prefix: &str, out: &mut BTre
     }
 }
 
-fn list_buckets(state: &S3RackState) -> Vec<BucketSummary> {
-    let mut out = Vec::new();
-    let Ok(rd) = fs::read_dir(state.buckets_root()) else {
-        return out;
-    };
-    for e in rd.flatten() {
-        let p = e.path();
-        if !p.is_dir() {
-            continue;
+async fn list_buckets(state: &S3RackState) -> Vec<BucketSummary> {
+    let mut map: BTreeMap<String, (PathBuf, Option<String>)> = BTreeMap::new();
+    if let Ok(rd) = fs::read_dir(state.buckets_root()) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                let name = e.file_name().to_string_lossy().to_string();
+                map.insert(name, (p, None));
+            }
         }
-        let name = e.file_name().to_string_lossy().to_string();
+    }
+    let mounts = state.disks.active_bucket_mounts().await;
+    for (bucket, mp) in mounts {
+        map.insert(bucket, (mp.clone(), Some(mp.display().to_string())));
+    }
+    let mut out = Vec::new();
+    for (name, (p, disk_mount)) in map {
         let mut objs = BTreeMap::new();
         collect_objects_recursive(&p, "", &mut objs);
         let total_bytes = objs.values().map(|o| o.size_bytes).sum();
@@ -300,9 +355,9 @@ fn list_buckets(state: &S3RackState) -> Vec<BucketSummary> {
             name,
             object_count: objs.len(),
             total_bytes,
+            disk_mount,
         });
     }
-    out.sort_by(|a, b| a.name.cmp(&b.name));
     out
 }
 
@@ -313,7 +368,7 @@ async fn handle_root(State(state): State<S3RackState>, headers: HeaderMap) -> Re
     if let Err(r) = check_auth(&state, &headers).await {
         return r;
     }
-    let buckets = list_buckets(&state);
+    let buckets = list_buckets(&state).await;
     if wants_json(&headers) {
         return Json(json!({ "buckets": buckets })).into_response();
     }
@@ -336,7 +391,7 @@ async fn handle_ui_list_buckets(State(state): State<S3RackState>, headers: Heade
     if let Err(r) = check_auth(&state, &headers).await {
         return r;
     }
-    Json(json!({ "buckets": list_buckets(&state) })).into_response()
+    Json(json!({ "buckets": list_buckets(&state).await })).into_response()
 }
 
 async fn handle_create_bucket(
@@ -391,13 +446,13 @@ struct ListQuery {
     delimiter: Option<String>,
 }
 
-fn list_bucket_filtered(
+async fn list_bucket_filtered(
     state: &S3RackState,
     bucket: &str,
     prefix: &str,
     delimiter: Option<&str>,
 ) -> Result<(Vec<ObjectEntry>, Vec<String>), StatusCode> {
-    let dir = state.buckets_root().join(bucket);
+    let dir = state.resolve_bucket_dir(bucket).await;
     if !dir.is_dir() {
         return Err(StatusCode::NOT_FOUND);
     }
@@ -435,7 +490,7 @@ async fn handle_s3_list_objects_json(
         Ok(b) => b,
         Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     };
-    match list_bucket_filtered(&state, &clean, &q.prefix, q.delimiter.as_deref()) {
+    match list_bucket_filtered(&state, &clean, &q.prefix, q.delimiter.as_deref()).await {
         Ok((objects, common_prefixes)) => Json(json!({
             "bucket": clean,
             "prefix": q.prefix,
@@ -461,7 +516,7 @@ async fn handle_list_bucket(
         Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     };
     let (objects, common_prefixes) =
-        match list_bucket_filtered(&state, &clean, &q.prefix, q.delimiter.as_deref()) {
+        match list_bucket_filtered(&state, &clean, &q.prefix, q.delimiter.as_deref()).await {
             Ok(v) => v,
             Err(sc) => return sc.into_response(),
         };
@@ -515,7 +570,7 @@ async fn handle_put_object(
         Ok(k) => k,
         Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     };
-    let bucket_dir = state.buckets_root().join(&clean_bucket);
+    let bucket_dir = state.resolve_bucket_dir(&clean_bucket).await;
     if !bucket_dir.is_dir() {
         return (
             StatusCode::NOT_FOUND,
@@ -562,7 +617,7 @@ async fn read_object(
         Ok(k) => k,
         Err(_) => return StatusCode::BAD_REQUEST.into_response(),
     };
-    let path = state.buckets_root().join(clean_bucket).join(rel_key);
+    let path = state.resolve_bucket_dir(&clean_bucket).await.join(rel_key);
     let Ok(bytes) = fs::read(&path) else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -615,12 +670,121 @@ async fn handle_delete_object(
         Ok(k) => k,
         Err(_) => return StatusCode::BAD_REQUEST.into_response(),
     };
-    let path = state.buckets_root().join(clean_bucket).join(rel_key);
+    let path = state.resolve_bucket_dir(&clean_bucket).await.join(rel_key);
     if !path.is_file() {
         return StatusCode::NOT_FOUND.into_response();
     }
     let _ = fs::remove_file(path);
     StatusCode::NO_CONTENT.into_response()
+}
+
+async fn handle_list_disks(State(state): State<S3RackState>, headers: HeaderMap) -> Response {
+    if let Err(r) = check_auth(&state, &headers).await {
+        return r;
+    }
+    Json(json!({ "disks": state.disks.list_disks().await })).into_response()
+}
+
+async fn handle_scan_disks(State(state): State<S3RackState>, headers: HeaderMap) -> Response {
+    if let Err(r) = check_auth(&state, &headers).await {
+        return r;
+    }
+    let disks = state.disks.scan_host_disks().await;
+    state.sync_bucket_mounts_from_disks().await;
+    Json(json!({ "disks": disks })).into_response()
+}
+
+async fn handle_attach_virtual_disk(
+    State(state): State<S3RackState>,
+    headers: HeaderMap,
+    Json(body): Json<AttachVirtualDiskRequest>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers).await {
+        return r;
+    }
+    match state.disks.attach_virtual_disk(body).await {
+        Ok(disk) => (StatusCode::CREATED, Json(json!({ "disk": disk }))).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn handle_mount_disk(
+    State(state): State<S3RackState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers).await {
+        return r;
+    }
+    match state.disks.mount_disk(&id).await {
+        Ok(disk) => Json(json!({ "disk": disk })).into_response(),
+        Err(e) => (StatusCode::NOT_FOUND, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn handle_publish_disk(
+    State(state): State<S3RackState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Option<Json<PublishDiskRequest>>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers).await {
+        return r;
+    }
+    let req = body.map(|b| b.0).unwrap_or_default();
+    let (ak, sk) = {
+        let g = state.config.read().await;
+        (g.access_key.clone(), g.secret_key.clone())
+    };
+    match state
+        .disks
+        .publish_disk(&id, &req, ak.as_deref(), sk.as_deref(), &state.http)
+        .await
+    {
+        Ok((disk, bucket, mount_path, warning)) => {
+            state.bucket_mounts.write().await.insert(bucket, mount_path);
+            Json(json!({ "disk": disk, "warning": warning })).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct UnmountBody {
+    #[serde(default)]
+    controller_url: Option<String>,
+    #[serde(default)]
+    controller_token: Option<String>,
+}
+
+async fn handle_unmount_disk(
+    State(state): State<S3RackState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Option<Json<UnmountBody>>,
+) -> Response {
+    if let Err(r) = check_auth(&state, &headers).await {
+        return r;
+    }
+    let body = body.map(|b| b.0).unwrap_or_default();
+    match state
+        .disks
+        .unmount_disk(
+            &id,
+            body.controller_url.as_deref(),
+            body.controller_token.as_deref(),
+            &state.http,
+        )
+        .await
+    {
+        Ok((disk, prev_bucket)) => {
+            if let Some(b) = prev_bucket {
+                state.bucket_mounts.write().await.remove(&b);
+            }
+            Json(json!({ "disk": disk })).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
 }
 
 async fn handle_get_onboarding() -> Html<String> {

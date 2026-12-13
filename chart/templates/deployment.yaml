@@ -29,18 +29,48 @@ spec:
               value: {{ .Values.service.port | quote }}
             - name: BITXU_DATA_DIR
               value: {{ .Values.storage.mountPath | quote }}
+            - name: BITXU_CTL_URL
+              value: {{ .Values.controller.url | quote }}
+            - name: BITXU_S3_PUBLIC_URL
+              value: {{ .Values.publicUrl | quote }}
+            {{- if .Values.disks.hostPassThrough }}
+            - name: BITXU_ENABLE_HOST_MOUNT
+              value: "1"
+            {{- end }}
           ports:
             - containerPort: {{ .Values.service.port }}
+          {{- if .Values.disks.hostPassThrough }}
+          securityContext:
+            privileged: true
+          {{- end }}
           readinessProbe:
             httpGet:
               path: /healthz
               port: {{ .Values.service.port }}
-          {{- if .Values.storage.enabled }}
           volumeMounts:
+            {{- if .Values.storage.enabled }}
             - name: objects
               mountPath: {{ .Values.storage.mountPath | quote }}
+            {{- end }}
+            {{- if .Values.disks.hostPassThrough }}
+            - name: host-dev
+              mountPath: /dev
+            - name: host-disks
+              mountPath: {{ .Values.disks.mountRoot | quote }}
+              mountPropagation: Bidirectional
+            {{- end }}
       volumes:
+        {{- if .Values.storage.enabled }}
         - name: objects
           persistentVolumeClaim:
             claimName: data
-          {{- end }}
+        {{- end }}
+        {{- if .Values.disks.hostPassThrough }}
+        - name: host-dev
+          hostPath:
+            path: /dev
+        - name: host-disks
+          hostPath:
+            path: {{ .Values.disks.mountRoot | quote }}
+            type: DirectoryOrCreate
+        {{- end }}

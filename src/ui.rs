@@ -32,6 +32,9 @@ pub fn render_s3_browser_html() -> &'static str {
     th { color:var(--muted); font-weight:600; }
     .mono { font-family: ui-monospace, SFMono-Regular, monospace; font-size:12px; }
     .tag-enc { background:#1e1b4b; color:#c7d2fe; padding:2px 7px; border-radius:999px; font-size:11px; margin-left:6px; }
+    .disk-wrap { max-width:1180px; margin:20px auto 0; padding:0 16px; }
+    .disk-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(290px, 1fr)); gap:12px; margin-top:12px; }
+    .disk-box { background:var(--bg); border:1px solid var(--border); border-radius:10px; padding:12px; }
     .status { font-size:12px; color:#6ee7b7; min-height:18px; margin-top:8px; }
     .err { color:#fda4af; }
   </style>
@@ -39,7 +42,7 @@ pub fn render_s3_browser_html() -> &'static str {
 <body>
   <header>
     <div>
-      <h1>Bitxu S3 Vault <span class="badge">Rack Pluggable</span></h1>
+      <h1>Bitxu S3 Vault <span class="badge">Rack Pluggable + Discs USB</span></h1>
       <div class="muted">Endpoint S3 sobirà: <span class="mono" id="s3-ep"></span></div>
     </div>
     <div class="row">
@@ -48,6 +51,26 @@ pub fn render_s3_browser_html() -> &'static str {
       <button class="sec" onclick="saveCreds()">Desar Claus</button>
     </div>
   </header>
+
+  <section class="disk-wrap">
+    <div class="card">
+      <div class="row" style="justify-content:space-between; margin-bottom:10px;">
+        <div>
+          <h2 style="margin:0;">Controlador de Discs Durs (USB / SATA / NVMe)</h2>
+          <div class="muted">Detecta discs connectats al rack, munta'ls i publica'ls com a Pool del clúster + Sistema de Backup registrat.</div>
+        </div>
+        <div class="row">
+          <button onclick="scanDisks()">Escanejar Discs USB/SATA</button>
+        </div>
+      </div>
+      <div class="row" style="margin-bottom:8px;">
+        <input id="vd-model" type="text" placeholder="Simular disc (ex: SSD USB Casa 4TB)" />
+        <input id="vd-size" type="number" value="4000" style="max-width:110px;" placeholder="GB" />
+        <button class="sec" onclick="attachVirtualDisk()">+ Simular Disc USB</button>
+      </div>
+      <div id="disks-list" class="disk-grid"></div>
+    </div>
+  </section>
 
   <main>
     <aside class="card">
@@ -241,6 +264,82 @@ pub fn render_s3_browser_html() -> &'static str {
 
     document.getElementById('ak').value = localStorage.getItem('bitxu_s3_ak') || '';
     document.getElementById('sk').value = localStorage.getItem('bitxu_s3_sk') || '';
+
+    async function loadDisks() {
+      const r = await fetch('/api/disks', { headers: authHeaders() });
+      if (!r.ok) return;
+      const d = await r.json();
+      const box = document.getElementById('disks-list');
+      const disks = d.disks || [];
+      if (!disks.length) {
+        box.innerHTML = '<div class="muted">Cap disc USB/SATA extern detectat. Prem Escanejar o simula un disc per provar.</div>';
+        return;
+      }
+      box.innerHTML = '';
+      for (const disk of disks) {
+        const div = document.createElement('div');
+        div.className = 'disk-box';
+        const gb = Math.max(1, Math.round((disk.size_bytes || 0) / 1073741824));
+        const stBadge = disk.published_to_cluster
+          ? '<span class="badge">Publicat · ' + (disk.cluster_storage_class || 'cluster') + '</span>'
+          : (disk.mounted ? '<span class="badge">Muntat</span>' : '<span class="muted">Detectat</span>');
+        div.innerHTML =
+          '<div class="row" style="justify-content:space-between;"><strong>[' + disk.transport.toUpperCase() + '] ' + disk.model + '</strong>' + stBadge + '</div>' +
+          '<div class="muted mono" style="margin:4px 0;">' + disk.device_path + ' · ' + gb + ' GB</div>' +
+          (disk.published_bucket ? '<div class="muted">Bucket S3: <span class="mono">' + disk.published_bucket + '</span></div>' : '') +
+          (disk.backup_system_id ? '<div class="muted">Sistema Backup: <span class="mono">' + disk.backup_system_id + '</span></div>' : '') +
+          '<div class="row" style="margin-top:8px;">' +
+            '<button onclick="publishDisk(\'' + disk.id + '\')">Muntar i Publicar al Clúster</button>' +
+            (disk.published_bucket ? '<button class="sec" onclick="openDiskBucket(\'' + disk.published_bucket + '\')">Navegar Fitxers</button>' : '') +
+            (disk.mounted ? '<button class="del" onclick="unmountDisk(\'' + disk.id + '\')">Desmuntar</button>' : '') +
+          '</div>';
+        box.appendChild(div);
+      }
+    }
+
+    async function scanDisks() {
+      await fetch('/api/disks/scan', { method: 'POST', headers: authHeaders() });
+      loadDisks();
+      loadBuckets();
+    }
+
+    async function attachVirtualDisk() {
+      const model = document.getElementById('vd-model').value.trim() || 'USB Drive Bitxu';
+      const size_gb = Number(document.getElementById('vd-size').value || 1000);
+      await fetch('/api/disks/virtual', {
+        method: 'POST',
+        headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()),
+        body: JSON.stringify({ model, size_gb, transport: 'usb' })
+      });
+      document.getElementById('vd-model').value = '';
+      loadDisks();
+    }
+
+    async function publishDisk(id) {
+      const r = await fetch('/api/disks/' + encodeURIComponent(id) + '/publish', {
+        method: 'POST',
+        headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()),
+        body: JSON.stringify({ share_in_cluster: true, register_backup_system: true })
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { setStatus('Error publicant disc: ' + (d.error || r.status), true); return; }
+      setStatus('Disc "' + id + '" muntat i publicat com a StorageClass + Bucket "' + d.disk.published_bucket + '"', false);
+      loadDisks();
+      loadBuckets();
+    }
+
+    async function unmountDisk(id) {
+      await fetch('/api/disks/' + encodeURIComponent(id) + '/unmount', { method: 'POST', headers: authHeaders() });
+      setStatus('Disc "' + id + '" desmuntat de forma segura', false);
+      loadDisks();
+      loadBuckets();
+    }
+
+    function openDiskBucket(b) {
+      currentBucket = b; currentPrefix = ''; loadBuckets(); loadObjects();
+    }
+
+    loadDisks();
     loadBuckets();
   </script>
 </body>

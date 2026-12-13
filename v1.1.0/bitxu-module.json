@@ -1,0 +1,83 @@
+{
+  "schema_version": "1.2",
+  "id": "s3",
+  "name": "Bitxu S3 Vault (Rack + Discs USB)",
+  "description": "Magatzem S3 plugable al rack Bitxu i controlador de discs durs USB/SATA/NVMe per publicar emmagatzematge al clúster i al registre de backups.",
+  "version": "1.1.0",
+  "vendor": "Bitxu Labs",
+  "namespace": "mod-s3",
+  "github_repo": "bitxu-com/bitxu-mod-s3",
+  "repo_url": "https://raw.githubusercontent.com/bitxu-com/bitxu-mod-s3/main",
+  "changelog_url": "https://raw.githubusercontent.com/bitxu-com/bitxu-mod-s3/main/CHANGELOG.md",
+  "hardware_requirements": {
+    "min_cpu_cores": 0.5,
+    "min_ram_mb": 256,
+    "min_disk_gb": 20.0,
+    "supported_arches": ["arm64", "amd64"],
+    "placement": "cluster_pool"
+  },
+  "chart": {
+    "reference": "ghcr.io/bitxu-com/bitxu-mod-s3:1.1.0",
+    "sha256": "6666666666666666666666666666666666666666666666666666666666666666"
+  },
+  "pods": [
+    {
+      "name": "bitxu-s3",
+      "role": "server",
+      "image": "ghcr.io/bitxu-com/bitxu-mod-s3:1.1.0",
+      "repo_url": "https://github.com/bitxu-com/bitxu-mod-s3",
+      "update_channel": "stable"
+    }
+  ],
+  "marketplace": {
+    "summary": "Controlador de discs USB/SATA/NVMe i node S3 sobirà plugable al rack amb navegador web i publicació automàtica al clúster.",
+    "icon": "database",
+    "tags": ["s3", "usb-disks", "storage-controller", "backup", "rack", "storage"],
+    "homepage_url": "https://bitxu.com",
+    "source_repo": "https://github.com/bitxu-com/bitxu-mod-s3",
+    "verified": true
+  },
+  "dns_routes": [
+    {
+      "subdomain": "s3",
+      "service_name": "bitxu-s3",
+      "port": 9000,
+      "tls": true
+    }
+  ],
+  "setup_wizard": {
+    "enabled": true,
+    "path": "/setup",
+    "ready_probe": "/healthz",
+    "completion_endpoint": "/api/modules/s3/onboarding/complete",
+    "ephemeral_pod": true,
+    "image": "ghcr.io/bitxu-com/bitxu-mod-s3:1.1.0",
+    "subdomain": "setup-s3",
+    "port": 8081,
+    "webhook_callback": "/api/modules/s3/onboarding/complete"
+  },
+  "identity": {
+    "needs_sso": false
+  },
+  "storage": {
+    "volumes": [
+      {
+        "name": "objects",
+        "storage_class": "bitxu-pool",
+        "size_gb": 20.0,
+        "mount_path": "/data",
+        "filesystem_name": "s3-objects",
+        "backupable": false
+      }
+    ]
+  },
+  "backup": {
+    "filesystem_name": "s3-objects",
+    "paths": ["/data"],
+    "supports_online_snapshot": true,
+    "default_enabled": false
+  },
+  "provides_mcp": false,
+  "category": "files",
+  "replaces": ["AWS S3", "NAS / controlador de discs externs"]
+}
