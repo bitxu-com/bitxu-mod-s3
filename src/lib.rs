@@ -144,6 +144,7 @@ pub fn build_server_router(state: S3RackState) -> Router {
         .route("/api/disks/{id}/mount", post(handle_mount_disk))
         .route("/api/disks/{id}/publish", post(handle_publish_disk))
         .route("/api/disks/{id}/unmount", post(handle_unmount_disk))
+        .route("/mcp", post(handle_s3_mcp_rpc))
         .route(
             "/{bucket}",
             put(handle_create_bucket)
@@ -837,4 +838,150 @@ async fn handle_post_onboarding(
         "<html><body style='font-family:sans-serif;background:#0b1220;color:#e2e8f0;padding:40px;'><h1>Bitxu S3 Vault configurat</h1><p>Bucket per defecte <strong>{bucket}</strong> creat. El pod d'onboarding es tancarà automàticament.</p></body></html>"
     ))
     .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct McpRpcReq {
+    #[serde(default)]
+    id: Option<serde_json::Value>,
+    method: String,
+    #[serde(default)]
+    params: serde_json::Value,
+}
+
+async fn handle_s3_mcp_rpc(
+    State(state): State<S3RackState>,
+    headers: HeaderMap,
+    Json(req): Json<McpRpcReq>,
+) -> Response {
+    if let Ok(expected) = std::env::var("BITXU_MCP_TOKEN") {
+        let exp = expected.trim();
+        if !exp.is_empty() {
+            let got = headers
+                .get("X-Bitxu-Mcp-Token")
+                .or_else(|| headers.get("X-Bitxu-Mesh-Token"))
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim);
+            if got != Some(exp) {
+                return StatusCode::UNAUTHORIZED.into_response();
+            }
+        }
+    }
+
+    let Some(id) = req.id else {
+        return StatusCode::NO_CONTENT.into_response();
+    };
+    let result: Result<serde_json::Value, (i32, String)> = match req.method.as_str() {
+        "initialize" => Ok(json!({
+            "protocolVersion": "2024-11-05",
+            "capabilities": { "tools": {} },
+            "serverInfo": { "name": "bitxu-mod-s3", "version": env!("CARGO_PKG_VERSION") }
+        })),
+        "tools/list" => Ok(json!({
+            "tools": [
+                {
+                    "name": "s3_rack_health",
+                    "description": "Comprova la salut del magatzem S3 al rack i del controlador de discs USB/SATA/NVMe.",
+                    "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+                    "annotations": { "readOnlyHint": true }
+                },
+                {
+                    "name": "list_rack_disks",
+                    "description": "Llista els discs físics o virtuals detectats, muntats i publicats al clúster.",
+                    "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+                    "annotations": { "readOnlyHint": true }
+                },
+                {
+                    "name": "list_s3_buckets",
+                    "description": "Llista tots els buckets S3 amb recompte d'objectes, mida total i muntatge.",
+                    "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+                    "annotations": { "readOnlyHint": true }
+                },
+                {
+                    "name": "list_bucket_objects",
+                    "description": "Llista els objectes i backups Zero-Knowledge dins d'un bucket S3.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "bucket": { "type": "string" },
+                            "prefix": { "type": "string" }
+                        },
+                        "required": ["bucket"]
+                    },
+                    "annotations": { "readOnlyHint": true }
+                }
+            ]
+        })),
+        "tools/call" => {
+            let tool = req.params.get("name").and_then(serde_json::Value::as_str).unwrap_or("");
+            let args = req.params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            match tool {
+                "s3_rack_health" => {
+                    let disks = state.disks.list_disks().await;
+                    let buckets = list_buckets(&state).await;
+                    let published = disks.iter().filter(|d| d.published_to_cluster).count();
+                    let payload = json!({
+                        "status": "healthy",
+                        "module_id": "s3",
+                        "disks_total": disks.len(),
+                        "disks_published": published,
+                        "buckets_total": buckets.len(),
+                    });
+                    Ok(json!({ "content": [{ "type": "text", "text": serde_json::to_string_pretty(&payload).unwrap() }] }))
+                }
+                "list_rack_disks" => {
+                    let disks = state.disks.list_disks().await;
+                    Ok(json!({ "content": [{ "type": "text", "text": serde_json::to_string_pretty(&disks).unwrap() }] }))
+                }
+                "list_s3_buckets" => {
+                    let buckets = list_buckets(&state).await;
+                    Ok(json!({ "content": [{ "type": "text", "text": serde_json::to_string_pretty(&buckets).unwrap() }] }))
+                }
+                "list_bucket_objects" => {
+                    let bucket = args.get("bucket").and_then(serde_json::Value::as_str).unwrap_or("");
+                    let prefix = args.get("prefix").and_then(serde_json::Value::as_str).unwrap_or("");
+                    match sanitize_bucket(bucket) {
+                        Err(e) => Err((-32602, e)),
+                        Ok(clean) => match list_bucket_filtered(&state, &clean, prefix, None).await {
+                            Ok((objs, _)) => Ok(json!({ "content": [{ "type": "text", "text": serde_json::to_string_pretty(&objs).unwrap() }] })),
+                            Err(sc) => Err((-32000, format!("Bucket '{clean}': HTTP {sc}"))),
+                        },
+                    }
+                }
+                other => Err((-32602, format!("Eina MCP desconeguda: {other}"))),
+            }
+        }
+        other => Err((-32601, format!("Mètode MCP no suportat: {other}"))),
+    };
+    let resp = match result {
+        Ok(r) => json!({ "jsonrpc": "2.0", "id": id, "result": r }),
+        Err((code, msg)) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": msg } }),
+    };
+    (StatusCode::OK, Json(resp)).into_response()
+}
+
+pub async fn announce_mcp_to_controller(
+    controller_url: &str,
+    public_mcp_url: &str,
+    token: Option<&str>,
+) -> bool {
+    let ep = format!("{}/api/agent/mcp/announce", controller_url.trim_end_matches('/'));
+    let mut req = reqwest::Client::new().post(&ep).json(&json!({
+        "module_id": "s3",
+        "name": "Bitxu S3 Vault & Disk Controller MCP",
+        "namespace": "mod-s3",
+        "mcp_url": public_mcp_url,
+        "capabilities": ["s3", "usb_disks", "storage", "health"],
+        "health_tool": "s3_rack_health",
+        "tools": [
+            { "name": "s3_rack_health", "description": "Estat S3 i controlador de discs", "mutating": false, "risk_level": "read" },
+            { "name": "list_rack_disks", "description": "Llista discs USB/SATA/NVMe", "mutating": false, "risk_level": "read" },
+            { "name": "list_s3_buckets", "description": "Llista buckets S3", "mutating": false, "risk_level": "read" },
+            { "name": "list_bucket_objects", "description": "Llista fitxers d'un bucket S3", "mutating": false, "risk_level": "read" }
+        ]
+    }));
+    if let Some(tok) = token.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header("X-Bitxu-Mcp-Token", tok).header("X-Bitxu-Mesh-Token", tok);
+    }
+    req.send().await.map(|r| r.status().is_success()).unwrap_or(false)
 }

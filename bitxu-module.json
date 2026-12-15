@@ -3,7 +3,7 @@
   "id": "s3",
   "name": "Bitxu S3 Vault (Rack + Discs USB)",
   "description": "Magatzem S3 plugable al rack Bitxu i controlador de discs durs USB/SATA/NVMe per publicar emmagatzematge al clúster i al registre de backups.",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "vendor": "Bitxu Labs",
   "namespace": "mod-s3",
   "github_repo": "bitxu-com/bitxu-mod-s3",
@@ -17,14 +17,14 @@
     "placement": "cluster_pool"
   },
   "chart": {
-    "reference": "ghcr.io/bitxu-com/bitxu-mod-s3:1.1.0",
+    "reference": "ghcr.io/bitxu-com/bitxu-mod-s3:1.2.0",
     "sha256": "6666666666666666666666666666666666666666666666666666666666666666"
   },
   "pods": [
     {
       "name": "bitxu-s3",
       "role": "server",
-      "image": "ghcr.io/bitxu-com/bitxu-mod-s3:1.1.0",
+      "image": "ghcr.io/bitxu-com/bitxu-mod-s3:1.2.0",
       "repo_url": "https://github.com/bitxu-com/bitxu-mod-s3",
       "update_channel": "stable"
     }
@@ -51,7 +51,7 @@
     "ready_probe": "/healthz",
     "completion_endpoint": "/api/modules/s3/onboarding/complete",
     "ephemeral_pod": true,
-    "image": "ghcr.io/bitxu-com/bitxu-mod-s3:1.1.0",
+    "image": "ghcr.io/bitxu-com/bitxu-mod-s3:1.2.0",
     "subdomain": "setup-s3",
     "port": 8081,
     "webhook_callback": "/api/modules/s3/onboarding/complete"
@@ -77,7 +77,43 @@
     "supports_online_snapshot": true,
     "default_enabled": false
   },
-  "provides_mcp": false,
+  "provides_mcp": true,
+  "mcp": {
+    "enabled": true,
+    "transport": "jsonrpc_http",
+    "path": "/mcp",
+    "service_name": "bitxu-s3",
+    "port": 9000,
+    "auth_mode": "mesh_token",
+    "capabilities": ["s3", "usb_disks", "storage", "health"],
+    "health_tool": "s3_rack_health",
+    "default_tools": [
+      {
+        "name": "s3_rack_health",
+        "description": "Comprova la salut del magatzem S3 al rack i del controlador de discs USB/SATA/NVMe.",
+        "mutating": false,
+        "risk_level": "read"
+      },
+      {
+        "name": "list_rack_disks",
+        "description": "Llista els discs físics o virtuals detectats, muntats i publicats al clúster.",
+        "mutating": false,
+        "risk_level": "read"
+      },
+      {
+        "name": "list_s3_buckets",
+        "description": "Llista tots els buckets S3 amb recompte d'objectes, mida total i muntatge.",
+        "mutating": false,
+        "risk_level": "read"
+      },
+      {
+        "name": "list_bucket_objects",
+        "description": "Llista els objectes i backups Zero-Knowledge dins d'un bucket S3.",
+        "mutating": false,
+        "risk_level": "read"
+      }
+    ]
+  },
   "category": "files",
   "replaces": ["AWS S3", "NAS / controlador de discs externs"]
 }

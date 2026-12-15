@@ -268,5 +268,36 @@ async fn s3_rack_buckets_objects_prefix_navigation_ui_and_ephemeral_onboarding()
         assert_eq!(evs[1]["id"], json!("rack-s3-usb-fotos-4tb"));
     }
 
+    // 4. Default MCP endpoint (/mcp JSON-RPC 2.0) + self-announce test
+    let mcp_list: Value = client
+        .post(format!("{base}/mcp"))
+        .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(mcp_list["result"]["tools"].as_array().unwrap().len(), 4);
+
+    let mcp_health: Value = client
+        .post(format!("{base}/mcp"))
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "s3_rack_health", "arguments": {} }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(mcp_health["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("healthy"));
+
     let _ = fs::remove_dir_all(&tmp);
 }

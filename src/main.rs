@@ -35,6 +35,25 @@ async fn main() {
 
     state.sync_bucket_mounts_from_disks().await;
 
+    if mode != "onboarding" {
+        if let Ok(ctl_url) = env::var("BITXU_CONTROLLER_URL") {
+            if !ctl_url.trim().is_empty() {
+                let pub_mcp = env::var("BITXU_PUBLIC_MCP_URL")
+                    .unwrap_or_else(|_| format!("http://127.0.0.1:{port}/mcp"));
+                let mcp_tok = env::var("BITXU_MCP_TOKEN").ok();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                    let _ = bitxu_mod_s3::announce_mcp_to_controller(
+                        &ctl_url,
+                        &pub_mcp,
+                        mcp_tok.as_deref(),
+                    )
+                    .await;
+                });
+            }
+        }
+    }
+
     let router = if mode == "onboarding" {
         build_onboarding_router(state)
     } else {
